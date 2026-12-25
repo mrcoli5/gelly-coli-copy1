@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gelly</title>
+<style>
+body{margin:0;background:#111118;color:#fff;font-family:monospace;text-align:center;user-select:none;-webkit-user-select:none}
+canvas{width:100%;max-width:133vh;touch-action:none;display:block;margin:auto}
+#pad{display:flex;gap:10px;justify-content:center;padding:10px}
+button{font:24px monospace;padding:16px 22px;border:0;border-radius:10px;background:#33334a;color:#fff;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="800" height="480"></canvas>
+<div id="pad">
+  <button data-k="left">◀</button><button data-k="right">▶</button>
+  <button data-k="jump">SALTAR</button><button id="reset">R</button>
+</div>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const T = 40;
+// Nivel (igual que assets/level1.json). 1 bloque, 2 trampolín, 3 ventilador,
+// 4 inicio, 5 meta, 6 bloque invisible, 7 gelatina
+const E = '00000000000000000000', F = '11111111111111111111';
+const GRID = [E,E,E,E,E,E,E,E,'00020330700703302000',F,F,F];
+const ROT = {}; // ejemplo: ROT['5,8'] = 1  (columna,fila: 0 arriba, 1 der, 2 abajo, 3 izq)
+
+let tiles = [], spawn = {x:100, y:100}, done = false, hit = false;
+const p = {x:100, y:100, vx:0, vy:0, w:34, h:34, ground:false, stretch:0};
+const keys = {left:false, right:false, jump:false};
+let drag = null, mouse = {x:0, y:0}, prev = {x:0, y:0}, thrown = {x:0, y:0};
+const music = new Audio('assets/music/aza%20time%20(soundtrack).mp3');
+music.loop = true; music.volume = 0.5;
+const startMusic = () => { if (music.paused) music.play().catch(() => {}); };
+
+function load() {
+  tiles = []; done = false;
+  GRID.forEach((row, r) => [...row].forEach((ch, c) => {
+    const id = +ch;
+    if (id === 4) spawn = {x:c*T, y:r*T};
+    else if (id) tiles.push({x:c*T, y:r*T, id, rot:ROT[c+','+r] || 0, sq:0});
+  }));
+  respawn();
+}
+function respawn() { p.x = spawn.x; p.y = spawn.y; p.vx = p.vy = 0; }
+
+const touches = (x, y, w, h) => {
+  const px = Math.trunc(p.x), py = Math.trunc(p.y);
+  return px < x+w && px+p.w > x && py < y+h && py+p.h > y;
+};
+const wind = t => [[t.x, t.y-200, T, 240], [t.x, t.y, 240, T],
+                   [t.x, t.y, T, 240], [t.x-200, t.y, 240, T]][t.rot];
+const solid = t => t.id === 1 || t.id === 6;
+
+function bounce(rot, f, s) {
+  if (rot === 0) { if (p.vy < 0) return; p.vy = f; p.stretch = s; }
+  else if (rot === 1) p.vx = -f;
+  else if (rot === 2) p.vy = -f;
+  else p.vx = f;
+  p.ground = false;
+}
+
+function collide(dt) {
+  p.x += p.vx*dt;
+  for (const t of tiles) if (solid(t) && touches(t.x, t.y, T, T)) {
+    p.x = p.vx > 0 ? t.x - p.w : t.x + T; p.vx = 0;
+  }
+  p.y += p.vy*dt; p.ground = false;
+  for (const t of tiles) {
+    if (solid(t)) {
+      if (!touches(t.x, t.y, T, T)) continue;
+      if (p.vy > 0) { p.y = t.y - p.h; p.ground = true; }
+      else if (p.vy < 0) p.y = t.y + T;
+      p.vy = 0;
+    } else if (t.id === 2 && touches(t.x, t.y, T, T)) bounce(t.rot, -950, 12);
+    else if (t.id === 7 && touches(t.x+2, t.y+6, T-4, T-6)) {
+      if (t.rot === 0 && p.vy >= 0) p.y = t.y + 6 - p.h;
+      bounce(t.rot, -490, 10); t.sq = 14;
+    } else if (t.id === 3 && touches(...wind(t))) {
+      const a = 2200*dt;
+      if (t.rot === 0) p.vy = Math.max(-400, p.vy - a);
+      else if (t.rot === 1) p.vx = Math.min(400, p.vx + a);
+      else if (t.rot === 2) p.vy = Math.min(400, p.vy + a);
+      else p.vx = Math.max(-400, p.vx - a);
+      p.ground = false;
+    } else if (t.id === 5 && touches(t.x+6, t.y+6, T-12, T-12)) done = true;
+  }
+}
+
+function update(dt) {
+  p.stretch -= p.stretch * 12*dt;
+  for (const t of tiles) t.sq -= t.sq * 10*dt;
+  if (drag !== null) {
+    p.x = mouse.x + grab.x; p.y = mouse.y + grab.y;
+    thrown.x += ((mouse.x-prev.x)/dt - thrown.x)*0.6;
+    thrown.y += ((mouse.y-prev.y)/dt - thrown.y)*0.6;
+  } else {
+    if (keys.left) p.vx = -300;
+    else if (keys.right) p.vx = 300;
+    else p.vx -= p.vx * 10*dt;
+    if (keys.jump && p.ground) { p.vy = -550; p.ground = false; p.stretch = 8; }
+    p.vy += 1200*dt;
+    collide(dt);
+  }
+  prev = {...mouse};
+  if (p.y > 580) respawn();
+  p.x = Math.min(Math.max(p.x, 0), 800 - p.w);
+  if (p.y < 0) { p.y = 0; if (p.vy < 0) p.vy = 0; }
+}
+
+function box(color, x, y, w, h) { g.fillStyle = color; g.fillRect(x, y, w, h); }
+
+function draw() {
+  box('#1e1e28', 0, 0, 800, 480);
+  for (const t of tiles) {
+    if (t.id === 1) box('slategray', t.x, t.y, T, T);
+    if (t.id === 2) box('crimson', t.x, t.y+25, T, 15);
+    if (t.id === 3) {
+      box('rgba(0,255,255,.18)', ...wind(t));
+      box('lightgray', ...[[t.x,t.y+25,T,15],[t.x,t.y,15,T],[t.x,t.y,T,15],[t.x+25,t.y,15,T]][t.rot]);
+    }
+    if (t.id === 5) box('orange', t.x+6, t.y+6, T-12, T-12);
+    if (t.id === 7) {
+      const w = T-4 - t.sq*0.6, h = T-6 + t.sq;
+      box('rgba(255,105,180,.85)', t.x+2 + t.sq*0.3, t.y+T-h, w, h);
+    }
+    if (hit) box('rgba(255,0,0,.35)', t.x, t.y, T, T);
+  }
+  const w = p.w - p.stretch*0.6, h = p.h + p.stretch;
+  box(drag !== null ? 'yellow' : 'limegreen', p.x + p.stretch*0.3, p.y + p.h - h, w, h);
+  g.fillStyle = '#fff'; g.font = '18px monospace';
+  g.fillText('A/D: Mover | Espacio: Saltar | Clic: Agarrar y lanzar', 15, 28);
+  if (done) { g.fillStyle = 'gold'; g.font = '32px monospace'; g.fillText('¡Nivel completado! (R)', 200, 210); }
+}
+
+const MAP = {KeyA:'left', ArrowLeft:'left', KeyD:'right', ArrowRight:'right', Space:'jump', KeyW:'jump', ArrowUp:'jump'};
+addEventListener('keydown', e => {
+  startMusic();
+  if (MAP[e.code]) { keys[MAP[e.code]] = true; e.preventDefault(); }
+  if (e.code === 'KeyR' && !e.repeat) load();
+  if (e.code === 'KeyH' && !e.repeat) hit = !hit;
+});
+addEventListener('keyup', e => { if (MAP[e.code]) keys[MAP[e.code]] = false; });
+addEventListener('blur', () => keys.left = keys.right = keys.jump = false);
+
+document.querySelectorAll('[data-k]').forEach(b => {
+  b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); keys[b.dataset.k] = true; startMusic(); };
+  b.onpointerup = b.onpointercancel = () => keys[b.dataset.k] = false;
+});
+document.getElementById('reset').onclick = load;
+
+let grab = {x:0, y:0};
+const pos = e => {
+  const r = cv.getBoundingClientRect();
+  return {x:(e.clientX-r.left)*800/r.width, y:(e.clientY-r.top)*480/r.height};
+};
+cv.onpointerdown = e => {
+  startMusic(); mouse = pos(e); prev = {...mouse};
+  // margen extra para agarrar con el dedo
+  if (!touches(mouse.x-10, mouse.y-10, 20, 20)) return;
+  drag = e.pointerId; cv.setPointerCapture(drag);
+  grab = {x:p.x-mouse.x, y:p.y-mouse.y};
+  thrown = {x:0, y:0}; p.vx = p.vy = 0; p.ground = false;
+};
+cv.onpointermove = e => { if (e.pointerId === drag) mouse = pos(e); };
+cv.onpointerup = cv.onpointercancel = e => {
+  if (e.pointerId !== drag) return;
+  drag = null;
+  let x = thrown.x*1.4, y = thrown.y*1.4;
+  if (Math.abs(y) > 400) y *= 1.3;
+  const k = Math.min(1, 2000/(Math.hypot(x, y) || 1));
+  p.vx = x*k; p.vy = y*k; p.stretch = 10;
+};
+
+let last = performance.now(), acc = 0;
+function loop(now) {
+  acc += Math.min((now-last)/1000, 0.1); last = now;
+  while (acc >= 1/60) { update(1/60); acc -= 1/60; }
+  draw(); requestAnimationFrame(loop);
+}
+load(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
